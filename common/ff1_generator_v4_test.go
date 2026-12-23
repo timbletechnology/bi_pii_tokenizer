@@ -3,6 +3,7 @@ package common
 import (
 	"crypto/rand"
 	"regexp"
+	"sync"
 	"testing"
 	"time"
 )
@@ -228,5 +229,46 @@ func TestFF1_DifferentInputs_DifferentOutputs(t *testing.T) {
 	b, _ := g.TokenizeAADHAR("999988887777", tw)
 	if a == b {
 		t.Fatalf("different AADHARs produced same FPT: %q", a)
+	}
+}
+
+// Simultaneous calls must give the same result as a single call, for every type.
+func TestFF1_AllTypes_Concurrent(t *testing.T) {
+	g := newTestGen(t)
+	tw := mustTweak(t)
+	for _, c := range []struct {
+		name, in string
+		fn       func(string, []byte) (string, error)
+	}{
+		{"PAN", "ABCDE1234F", g.TokenizePAN},
+		{"AADHAAR", "123456789012", g.TokenizeAADHAR},
+		{"MOBILE", "9876543210", g.TokenizeMobile},
+		{"EMAIL", "user.name@sub.example.com", g.TokenizeEmail},
+		{"DL", "MH1420200001234", g.TokenizeDL},
+		{"PASSPORT", "A1234567", g.TokenizePassport},
+		{"VOTERID", "ABC1234567", g.TokenizeVoterID},
+		{"VOTERID_OLD", "PB/05/038/314559", g.TokenizeOldVoterID},
+		{"DATE_OF_BIRTH", "2000-12-20", g.TokenizeDateOfBirth},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			want, err := c.fn(c.in, tw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wg sync.WaitGroup
+			for i := 0; i < 16; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for j := 0; j < 200; j++ {
+						if got, err := c.fn(c.in, tw); err != nil || got != want {
+							t.Errorf("got %q (%v), want %q", got, err, want)
+							return
+						}
+					}
+				}()
+			}
+			wg.Wait()
+		})
 	}
 }

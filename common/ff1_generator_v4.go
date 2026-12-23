@@ -7,25 +7,21 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	ff1lib "github.com/capitalone/fpe/ff1"
 )
 
 // FF1GeneratorV4 generates FF1-based format-preserving tokens for v4.
-// It caches cipher objects per radix to avoid repeated key scheduling.
+// It is safe for concurrent use: every call builds its own cipher.
 type FF1GeneratorV4 struct {
 	key        []byte
 	keyVersion string
 	maxTLen    int
-
-	mu      sync.RWMutex
-	ciphers map[int]ff1lib.Cipher
 }
 
-// NewFF1GeneratorV4 builds a v4 generator; ciphers for common radices are
-// pre-warmed to avoid first-request latency.
+// NewFF1GeneratorV4 builds a v4 generator; the key is checked
+// against every radix in use so a bad key fails at startup.
 func NewFF1GeneratorV4(key []byte, keyVersion string) (*FF1GeneratorV4, error) {
 	if len(key) == 0 {
 		return nil, fmt.Errorf("empty FPE key")
@@ -34,11 +30,10 @@ func NewFF1GeneratorV4(key []byte, keyVersion string) (*FF1GeneratorV4, error) {
 		key:        key,
 		keyVersion: keyVersion,
 		maxTLen:    64,
-		ciphers:    make(map[int]ff1lib.Cipher),
 	}
 	for _, radix := range []int{10, 26, 36} {
 		if _, err := g.cipherFor(radix); err != nil {
-			return nil, fmt.Errorf("ff1 warm radix=%d: %w", radix, err)
+			return nil, fmt.Errorf("ff1 init radix=%d: %w", radix, err)
 		}
 	}
 	return g, nil
@@ -46,24 +41,13 @@ func NewFF1GeneratorV4(key []byte, keyVersion string) (*FF1GeneratorV4, error) {
 
 func (g *FF1GeneratorV4) KeyVersion() string { return g.keyVersion }
 
+// cipherFor returns a new cipher on every call. Do not cache or share it: the
+// library's Cipher keeps mutable CBC state, so concurrent use corrupts output.
 func (g *FF1GeneratorV4) cipherFor(radix int) (ff1lib.Cipher, error) {
-	g.mu.RLock()
-	if c, ok := g.ciphers[radix]; ok {
-		g.mu.RUnlock()
-		return c, nil
-	}
-	g.mu.RUnlock()
-
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if c, ok := g.ciphers[radix]; ok {
-		return c, nil
-	}
 	c, err := ff1lib.NewCipher(radix, g.maxTLen, g.key, nil)
 	if err != nil {
 		return ff1lib.Cipher{}, fmt.Errorf("ff1 NewCipher(radix=%d): %w", radix, err)
 	}
-	g.ciphers[radix] = c
 	return c, nil
 }
 
@@ -284,15 +268,11 @@ func (g *FF1GeneratorV4) TokenizeVoterID(normalized string, tweak []byte) (strin
 // FF1-encrypted as a single radix-10 block, because the individual segments are
 // far too small to encrypt separately. A cycle walk re-encrypts until the result
 // lies inside the format's domain (~68% chance per step).
-//
-// The cipher is built per call instead of taken from cipherFor: the library's
-// Cipher shares mutable CBC state between calls, so a cached one is not safe for
-// concurrent use.
 func (g *FF1GeneratorV4) TokenizeOldVoterID(normalized string, tweak []byte) (string, error) {
 	if !reOldVoterID.MatchString(normalized) {
 		return "", fmt.Errorf("invalid old VOTERID format")
 	}
-	c, err := ff1lib.NewCipher(10, g.maxTLen, g.key, nil)
+	c, err := g.cipherFor(10)
 	if err != nil {
 		return "", fmt.Errorf("ff1 old voterid cipher: %w", err)
 	}

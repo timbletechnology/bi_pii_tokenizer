@@ -248,13 +248,13 @@ func (s *Server) Tokenize(ctx context.Context, dataType, value string) (string, 
 	if strings.ToUpper(strings.TrimSpace(dataType)) == "DATE_OF_BIRTH" {
 		maxAttempts = 10000
 	}
-	oldVoterID := common.IsOldVoterID(dataType, normalized)
+	isVoterID := strings.ToUpper(strings.TrimSpace(dataType)) == common.PIITypeVoterID
 	for counter := 0; counter < maxAttempts; counter++ {
 		candidate, ferr := common.FPTFromBlindIndexWithCounter(blind, normalized, dataType, counter)
 		if ferr != nil {
 			return "", ferr
 		}
-		if oldVoterID && candidate == normalized {
+		if isVoterID && candidate == normalized {
 			continue // a token must never equal the original value
 		}
 
@@ -278,9 +278,9 @@ func (s *Server) Tokenize(ctx context.Context, dataType, value string) (string, 
 				return candidate, nil
 			}
 			// A concurrent request may have stored this same value first; its
-			// token is then the authoritative one. Limited to old-format Voter
-			// IDs so other types keep their existing behavior.
-			if oldVoterID {
+			// token is then the authoritative one. Limited to Voter IDs (both
+			// formats) so other types keep their existing behavior.
+			if isVoterID {
 				if winner, berr := s.store.GetByBlindIndex(blind); berr == nil && winner != nil {
 					_ = s.cache.SetBlindAndFPT(ctx, winner.DataType, blind, winner.FPT, winner.EncryptedValue)
 					return winner.FPT, nil

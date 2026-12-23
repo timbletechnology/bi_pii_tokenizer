@@ -46,6 +46,8 @@ func randDigits(n int) string {
 	return fmt.Sprintf("%0*d", n, v)
 }
 
+func randNewVoterID() string { return "ABC" + randDigits(7) }
+
 func randOldVoterID() string {
 	d := randDigits(11)
 	return "PB/" + d[:2] + "/" + d[2:5] + "/" + d[5:]
@@ -218,34 +220,84 @@ func TestIntegration_OldVoterID_Collision(t *testing.T) {
 	}
 }
 
-// Simultaneous first-time requests for one value, mixed across both versions,
-// must all succeed with the single stored token.
-func TestIntegration_OldVoterID_Concurrent(t *testing.T) {
+// Simultaneous first-time requests for one value must all succeed with the
+// single stored token: both formats, each version alone and both mixed.
+func TestIntegration_VoterID_Concurrent(t *testing.T) {
 	s := newIntegrationServer(t, os.Getenv("TEST_REDIS_ADDR"), false)
-	for round := 0; round < 20; round++ {
-		val := randOldVoterID()
-		toks := make([]string, 16)
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		for i := range toks {
-			wg.Add(1)
-			go func(i int) {
-				defer wg.Done()
-				<-start
-				code, out := tokenize(t, s, []string{"", "/v4"}[i%2], "", "VOTERID", val)
-				if code != 200 {
-					t.Errorf("request %d: %d %v", i, code, out)
+	for _, f := range []struct {
+		name string
+		gen  func() string
+	}{{"new", randNewVoterID}, {"old", randOldVoterID}} {
+		for _, m := range []struct {
+			name string
+			vers []string
+		}{{"v1", []string{""}}, {"v4", []string{"/v4"}}, {"mixed", []string{"", "/v4"}}} {
+			t.Run(f.name+" "+m.name, func(t *testing.T) {
+				for round := 0; round < 20; round++ {
+					checkConcurrentTokenize(t, s, m.vers, f.gen())
 				}
-				toks[i] = out["fpt"]
-			}(i)
+			})
 		}
-		close(start)
-		wg.Wait()
-		for _, tok := range toks {
-			if tok != toks[0] {
-				t.Fatalf("different tokens for one value: %v", toks)
+	}
+}
+
+func checkConcurrentTokenize(t *testing.T, s *Server, vers []string, val string) {
+	t.Helper()
+	toks := make([]string, 16)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range toks {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			code, out := tokenize(t, s, vers[i%len(vers)], "", "VOTERID", val)
+			if code != 200 {
+				t.Errorf("request %d: %d %v", i, code, out)
+			}
+			toks[i] = out["fpt"]
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for _, tok := range toks {
+		if tok != toks[0] {
+			t.Fatalf("different tokens for one value: %v", toks)
+		}
+	}
+	if toks[0] == val {
+		t.Fatalf("token equals original %q", val)
+	}
+}
+
+// New-format IDs share one token across versions and survive a collision.
+func TestIntegration_NewVoterID(t *testing.T) {
+	s := newIntegrationServer(t, os.Getenv("TEST_REDIS_ADDR"), false)
+	for _, vers := range [][2]string{{"", "/v4"}, {"/v4", ""}} {
+		val := randNewVoterID()
+		code, out := tokenize(t, s, vers[0], "", "VOTERID", " "+strings.ToLower(val)+" ")
+		tok := out["fpt"]
+		if code != 200 || !regexp.MustCompile(`^[A-Z]{3}[0-9]{7}$`).MatchString(tok) || tok == val {
+			t.Fatalf("tokenize%s %q = %d %v", vers[0], val, code, out)
+		}
+		for _, v := range vers {
+			if code, out := tokenize(t, s, v, "", "VOTERID", val); code != 200 || out["fpt"] != tok {
+				t.Errorf("repeat tokenize%s = %d %v, want %q", v, code, out, tok)
+			}
+			if code, out := detokenize(t, s, v, "", tok); code != 200 || out["pii_value"] != val {
+				t.Errorf("detokenize%s = %d %v, want %q", v, code, out, val)
 			}
 		}
+	}
+	val := randNewVoterID()
+	blind := common.HMACBlindIndex(s.hmacKey, val)
+	first, _ := common.FPTFromBlindIndexWithCounter(blind, val, "VOTERID", 0)
+	second, _ := common.FPTFromBlindIndexWithCounter(blind, val, "VOTERID", 1)
+	if _, err := s.store.InsertToken([]byte("other-"+first), "other-"+blind, first, "VOTERID"); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := tokenize(t, s, "", "", "VOTERID", val); code != 200 || out["fpt"] != second {
+		t.Fatalf("collision: got %d %v, want next candidate %q", code, out, second)
 	}
 }
 

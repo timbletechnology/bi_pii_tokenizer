@@ -123,7 +123,7 @@ func (s *Server) TokenizeV4(ctx context.Context, piiType, normalized string) (st
 		return found.FPT, nil
 	}
 
-	oldVoterID := common.IsOldVoterID(piiType, normalized)
+	isVoterID := piiType == common.PIITypeVoterID
 	for attempt := 0; attempt < v4MaxAttempts; attempt++ {
 		tweak, err := common.RandomTweak()
 		if err != nil {
@@ -133,7 +133,7 @@ func (s *Server) TokenizeV4(ctx context.Context, piiType, normalized string) (st
 		if err != nil {
 			return "", err
 		}
-		if oldVoterID && candidate == normalized {
+		if isVoterID && candidate == normalized {
 			continue // a token must never equal the original value
 		}
 

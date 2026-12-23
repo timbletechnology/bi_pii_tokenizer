@@ -154,6 +154,17 @@ func TestNormalizeAndValidateV4_VoterID(t *testing.T) {
 		{"ABC123456", "", false},      // 9 chars
 		{"ABC12345678", "", false},    // 11 chars
 		{"123ABC4567", "", false},     // letters not in front
+		{"PB/05/038/314559", "PB/05/038/314559", true},   // old format
+		{" pb/05/038/314559 ", "PB/05/038/314559", true}, // trimmed + uppercased
+		{"PB/05/038/000001", "PB/05/038/000001", true},   // leading zeros kept
+		{"PB/05/038/31455", "", false},
+		{"PB/05/038/3145590", "", false},
+		{"PB-05-038-314559", "", false},
+		{"PB//05/038/314559", "", false},
+		{"PB05038314559", "", false},
+		{"P1/05/038/314559", "", false},
+		{"AB12345678901234", "", false},  // 16-char form: not enabled
+		{"AB123456789012345", "", false}, // 17-char form: not enabled
 		{"", "", false},
 	}
 	for _, c := range cases {

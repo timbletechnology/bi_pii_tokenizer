@@ -123,6 +123,9 @@ func FPTFromBlindIndexWithCounter(blindHex, original, dataType string, counter i
 	case "PASSPORT":
 		return fptPassportFromBlind(blindHex, counter)
 	case "VOTERID":
+		if IsOldVoterID(dataType, original) {
+			return fptOldVoterIDFromBlind(blindHex, original, counter)
+		}
 		return fptVoterIDFromBlind(blindHex, counter)
 	case "EMAIL":
 		return fptEmailFromBlind(blindHex, original, counter)

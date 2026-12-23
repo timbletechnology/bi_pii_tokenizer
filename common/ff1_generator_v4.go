@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -276,6 +277,42 @@ func (g *FF1GeneratorV4) TokenizeVoterID(normalized string, tweak []byte) (strin
 		return "", fmt.Errorf("unexpected cipher length")
 	}
 	return ctLetters + ctDigits, nil
+}
+
+// TokenizeOldVoterID handles the old slash-separated EPIC format
+// (AA/NN/NNN/NNNNNN). All letters and digits are encoded into one integer and
+// FF1-encrypted as a single radix-10 block, because the individual segments are
+// far too small to encrypt separately. A cycle walk re-encrypts until the result
+// lies inside the format's domain (~68% chance per step).
+//
+// The cipher is built per call instead of taken from cipherFor: the library's
+// Cipher shares mutable CBC state between calls, so a cached one is not safe for
+// concurrent use.
+func (g *FF1GeneratorV4) TokenizeOldVoterID(normalized string, tweak []byte) (string, error) {
+	if !reOldVoterID.MatchString(normalized) {
+		return "", fmt.Errorf("invalid old VOTERID format")
+	}
+	c, err := ff1lib.NewCipher(10, g.maxTLen, g.key, nil)
+	if err != nil {
+		return "", fmt.Errorf("ff1 old voterid cipher: %w", err)
+	}
+	tw := deriveSegmentTweak(tweak, "voterid_old")
+	n, domain := oldVoterIDEncode(normalized)
+	width := len(strconv.FormatUint(domain-1, 10))
+	s := fmt.Sprintf("%0*d", width, n)
+	for iter := 0; iter < cycleWalkMaxIter; iter++ {
+		if s, err = c.EncryptWithTweak(s, tw); err != nil {
+			return "", fmt.Errorf("ff1 old voterid: %w", err)
+		}
+		out, perr := strconv.ParseUint(s, 10, 64)
+		if perr != nil {
+			return "", fmt.Errorf("ff1 old voterid output: %w", perr)
+		}
+		if out < domain {
+			return oldVoterIDDecode(normalized, out), nil
+		}
+	}
+	return "", fmt.Errorf("old voterid cycle walk exhausted")
 }
 
 // TokenizeDL treats the normalized DL (uppercase, separators stripped) as an

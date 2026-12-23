@@ -123,6 +123,7 @@ func (s *Server) TokenizeV4(ctx context.Context, piiType, normalized string) (st
 		return found.FPT, nil
 	}
 
+	oldVoterID := common.IsOldVoterID(piiType, normalized)
 	for attempt := 0; attempt < v4MaxAttempts; attempt++ {
 		tweak, err := common.RandomTweak()
 		if err != nil {
@@ -131,6 +132,9 @@ func (s *Server) TokenizeV4(ctx context.Context, piiType, normalized string) (st
 		candidate, err := s.generateV4FPT(piiType, normalized, tweak)
 		if err != nil {
 			return "", err
+		}
+		if oldVoterID && candidate == normalized {
+			continue // a token must never equal the original value
 		}
 
 		existing, err := s.store.GetByFPT(candidate)
@@ -185,6 +189,9 @@ func (s *Server) generateV4FPT(piiType, normalized string, tweak []byte) (string
 	case common.PIITypePassport:
 		return s.ff1Gen.TokenizePassport(normalized, tweak)
 	case common.PIITypeVoterID:
+		if common.IsOldVoterID(piiType, normalized) {
+			return s.ff1Gen.TokenizeOldVoterID(normalized, tweak)
+		}
 		return s.ff1Gen.TokenizeVoterID(normalized, tweak)
 	case common.PIITypeDateOfBirth:
 		return s.ff1Gen.TokenizeDateOfBirth(normalized, tweak)

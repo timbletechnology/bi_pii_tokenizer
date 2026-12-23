@@ -16,6 +16,7 @@ import "strings"
 //	PASSPORT      A1234567        -> XXXXX567
 //	DL            MH1420200001234 -> XXXXXXXXXXX2345
 //	VOTERID       ABC1234567      -> XXXXXXX567
+//	VOTERID (old) PB/05/038/314559 -> XXXXXXXXXXXXX559
 //	DATE_OF_BIRTH 2000-12-20      -> XXXX-XX-XX  (all digits hidden, hyphens kept)
 func MaskPII(piiType, value, maskChar string) string {
 	ch := maskChar

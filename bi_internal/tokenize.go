@@ -47,7 +47,6 @@ var (
     rePhone10Legacy  = regexp.MustCompile(`^[6-9][0-9]{9}$`)
     reEmailLegacy    = regexp.MustCompile(`^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$`)
     rePassportLegacy = regexp.MustCompile(`^[A-Z][0-9]{7}$`)
-    reVoterIDLegacy  = regexp.MustCompile(`^[A-Z]{3}[0-9]{7}$`)
     reNonDigitLegacy = regexp.MustCompile(`[^0-9]`)
 )
 
@@ -70,7 +69,8 @@ func isValidPassport(raw string) bool {
 }
 
 func isValidVoterID(raw string) bool {
-    return reVoterIDLegacy.MatchString(strings.ToUpper(strings.TrimSpace(raw)))
+    _, err := common.NormalizeVoterID(raw) // new and old formats, shared with v4
+    return err == nil
 }
 
 // isValidDOB enforces the strict YYYY-MM-DD contract (real calendar date within
@@ -248,10 +248,14 @@ func (s *Server) Tokenize(ctx context.Context, dataType, value string) (string, 
 	if strings.ToUpper(strings.TrimSpace(dataType)) == "DATE_OF_BIRTH" {
 		maxAttempts = 10000
 	}
+	oldVoterID := common.IsOldVoterID(dataType, normalized)
 	for counter := 0; counter < maxAttempts; counter++ {
 		candidate, ferr := common.FPTFromBlindIndexWithCounter(blind, normalized, dataType, counter)
 		if ferr != nil {
 			return "", ferr
+		}
+		if oldVoterID && candidate == normalized {
+			continue // a token must never equal the original value
 		}
 
 		existing, gerr := s.store.GetByFPT(candidate)
@@ -272,6 +276,15 @@ func (s *Server) Tokenize(ctx context.Context, dataType, value string) (string, 
 				// success — write-through cache (single pipelined round-trip)
 				_ = s.cache.SetBlindAndFPT(ctx, dataType, blind, candidate, encBytes)
 				return candidate, nil
+			}
+			// A concurrent request may have stored this same value first; its
+			// token is then the authoritative one. Limited to old-format Voter
+			// IDs so other types keep their existing behavior.
+			if oldVoterID {
+				if winner, berr := s.store.GetByBlindIndex(blind); berr == nil && winner != nil {
+					_ = s.cache.SetBlindAndFPT(ctx, winner.DataType, blind, winner.FPT, winner.EncryptedValue)
+					return winner.FPT, nil
+				}
 			}
 			// likely race — retry
 			log.Printf("insert race or error for candidate %s: %v (retrying)", candidate, ierr)

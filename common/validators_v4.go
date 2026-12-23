@@ -90,11 +90,8 @@ func NormalizeAndValidateV4(piiType, value string) (string, error) {
 		return v, nil
 
 	case PIITypeVoterID:
-		v = strings.ToUpper(v)
-		if !reV4VoterID.MatchString(v) {
-			return "", errors.New("invalid voter id format (expected 3 letters + 7 digits)")
-		}
-		return v, nil
+		// new (ABC1234567) or old (PB/05/038/314559) format
+		return NormalizeVoterID(v)
 
 	case PIITypeDateOfBirth:
 		// strict YYYY-MM-DD, real calendar date, within supported range
